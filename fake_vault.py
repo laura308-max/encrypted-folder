@@ -1,73 +1,91 @@
 """
 fake_vault.py - un seif FALS, doar pentru testare.
 
-Are exact aceleași funcții ca vault.py (același contract), dar NU criptează
-nimic. Parola și conținutul fișierelor stau într-un fișier JSON obișnuit.
-Scopul: să poți scrie și testa main.py și navigation.py fără să aștepți
-vault.py adevărat.
+Are aceleași funcții ca vault.py (același contract), dar NU criptează nimic:
+- fișierele sunt copiate simplu în data/, cu nume aleatorii
+- index.json (necriptat) face legătura între calea din seif și numele aleatoriu
+- parola e ținută în clar în vault.json (doar ca să putem testa WrongPassword)
 
-Cum îl folosești în main.py:
-    import fake_vault as vault      # acum, cât lucrezi
-    # import vault                  # mai târziu, când e gata vault.py real
+Structura pe disc:
+    seif/
+        vault.json    {"password": "..."}
+        index.json    {"docs/cv.pdf": "a1b2c3....bin"}
+        data/         fișierele copiate, cu nume aleatorii
 
-Restul codului tău rămâne neschimbat, pentru că ambele module au aceleași
-funcții.
+În main.py:
+    import fake_vault as vault   # acum
+    # import vault               # când e gata vault.py real
 """
 
-import base64
 import json
 import os
-
-NUME_FISIER = "fake_vault.json"
+import shutil
+import uuid
 
 
 class WrongPassword(Exception):
     """Se ridică atunci când parola dată nu este cea corectă."""
 
 
-def _cale_fisier(vault_dir):
-    return os.path.join(vault_dir, NUME_FISIER)
+def _cale(vault_dir, *parti):
+    return os.path.join(vault_dir, *parti)
 
 
-def _incarca(vault_dir, password):
-    """Citește seiful de pe disc și verifică parola."""
-    with open(_cale_fisier(vault_dir), "r", encoding="utf-8") as f:
-        date = json.load(f)
-    if date["password"] != password:
-        raise WrongPassword("Parola este greșită.")
-    return date
+def _citeste_json(cale):
+    with open(cale, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
-def _salveaza(vault_dir, date):
-    """Scrie seiful pe disc."""
-    with open(_cale_fisier(vault_dir), "w", encoding="utf-8") as f:
+def _scrie_json(cale, date):
+    with open(cale, "w", encoding="utf-8") as f:
         json.dump(date, f, indent=2)
 
 
+def _verifica_parola(vault_dir, password):
+    date = _citeste_json(_cale(vault_dir, "vault.json"))
+    if date["password"] != password:
+        raise WrongPassword("Parola este greșită.")
+
+
+def _citeste_index(vault_dir, password):
+    """Verifică parola și returnează indexul (dicționarul cale -> nume.bin)."""
+    _verifica_parola(vault_dir, password)
+    return _citeste_json(_cale(vault_dir, "index.json"))
+
+
 def create_vault(vault_dir, password):
-    os.makedirs(vault_dir, exist_ok=True)
-    _salveaza(vault_dir, {"password": password, "files": {}})
+    os.makedirs(_cale(vault_dir, "data"), exist_ok=True)
+    _scrie_json(_cale(vault_dir, "vault.json"), {"password": password})
+    _scrie_json(_cale(vault_dir, "index.json"), {})
 
 
 def add_file(vault_dir, password, real_file, path_in_vault):
-    date = _incarca(vault_dir, password)
-    with open(real_file, "rb") as f:
-        continut = f.read()
-    # JSON nu poate ține bytes, așa că îi transformăm în text cu base64
-    date["files"][path_in_vault] = base64.b64encode(continut).decode("ascii")
-    _salveaza(vault_dir, date)
+    index = _citeste_index(vault_dir, password)
+
+    # Dacă există deja o cale la fel, ștergem vechea copie (suprascriem)
+    if path_in_vault in index:
+        veche = _cale(vault_dir, "data", index[path_in_vault])
+        if os.path.exists(veche):
+            os.remove(veche)
+
+    nume_aleator = uuid.uuid4().hex + ".bin"
+    shutil.copyfile(real_file, _cale(vault_dir, "data", nume_aleator))
+
+    index[path_in_vault] = nume_aleator
+    _scrie_json(_cale(vault_dir, "index.json"), index)
 
 
 def list_files(vault_dir, password):
-    date = _incarca(vault_dir, password)
-    return sorted(date["files"].keys())
+    index = _citeste_index(vault_dir, password)
+    return sorted(index.keys())
 
 
 def read_file(vault_dir, password, path_in_vault):
-    date = _incarca(vault_dir, password)
-    if path_in_vault not in date["files"]:
+    index = _citeste_index(vault_dir, password)
+    if path_in_vault not in index:
         raise FileNotFoundError(f"Nu există '{path_in_vault}' în seif.")
-    return base64.b64decode(date["files"][path_in_vault])
+    with open(_cale(vault_dir, "data", index[path_in_vault]), "rb") as f:
+        return f.read()
 
 
 if __name__ == "__main__":
@@ -83,8 +101,8 @@ if __name__ == "__main__":
             f.write(b"salut!")
 
         add_file(seif, "parola123", exemplu, "docs/exemplu.txt")
-        print(list_files(seif, "parola123"))               # ['docs/exemplu.txt']
-        print(read_file(seif, "parola123", "docs/exemplu.txt"))  # b'salut!'
+        print(list_files(seif, "parola123"))                      # ['docs/exemplu.txt']
+        print(read_file(seif, "parola123", "docs/exemplu.txt"))   # b'salut!'
 
         try:
             list_files(seif, "parola_gresita")
