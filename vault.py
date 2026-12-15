@@ -8,10 +8,12 @@
 #     data/        <- fisierele criptate, cu nume aleatorii
 #
 # CONTRACTUL (Persoana B foloseste doar aceste functii):
-#   WrongPassword, create_vault, add_file, list_files, read_file
+#   WrongPassword, create_vault, add_file, list_files, read_file,
+#   remove_file, rename_file, change_password, vault_info
 #
 # Etapa 1: create_vault, add_file
-# Etapa 2: list_files, read_file
+# Etapa 2: list_files, read_file, remove_file, rename_file,
+#          change_password, vault_info, lungimea minima a parolei
 
 import json
 import os
@@ -24,6 +26,7 @@ from crypto_utils import decrypt_bytes, derive_key, encrypt_bytes, genereaza_sal
 FISIER_CONFIG = "vault.json"
 FISIER_INDEX = "index.enc"
 FOLDER_DATE = "data"
+LUNGIME_MINIMA_PAROLA = 6
 
 
 class WrongPassword(Exception):
@@ -62,10 +65,20 @@ def _incarca_index(vault_dir, key):
     return json.loads(text.decode("utf-8"))
 
 
+def _verifica_parola_noua(password):
+    """Opreste programul daca parola noua este prea scurta."""
+    if len(password) < LUNGIME_MINIMA_PAROLA:
+        raise ValueError(
+            f"Parola trebuie sa aiba cel putin {LUNGIME_MINIMA_PAROLA} caractere."
+        )
+
+
 # ---------- Functiile din contract ----------
 
 def create_vault(vault_dir, password):
     """Creeaza un seif nou si gol in folderul vault_dir."""
+    _verifica_parola_noua(password)
+
     if os.path.exists(vault_dir) and os.listdir(vault_dir):
         raise FileExistsError(f"Folderul '{vault_dir}' exista deja si nu este gol.")
 
@@ -125,6 +138,80 @@ def read_file(vault_dir, password, path_in_vault):
         criptat = f.read()
 
     return decrypt_bytes(key, criptat)
+
+
+def remove_file(vault_dir, password, path_in_vault):
+    """Sterge un fisier din seif: fisierul criptat din data/ si randul din inventar."""
+    key = _obtine_cheie(vault_dir, password)
+    index = _incarca_index(vault_dir, key)
+
+    path_in_vault = path_in_vault.replace("\\", "/").strip("/")
+    if path_in_vault not in index:
+        raise FileNotFoundError(f"Fisierul '{path_in_vault}' nu exista in seif.")
+
+    nume_blob = index.pop(path_in_vault)  # il scoatem din inventar
+    os.remove(os.path.join(vault_dir, FOLDER_DATE, nume_blob))  # stergem fisierul criptat
+    _salveaza_index(vault_dir, key, index)
+
+
+def rename_file(vault_dir, password, old_path, new_path):
+    """Redenumeste sau muta un fisier in seif. Se schimba doar inventarul:
+    fisierul criptat din data/ ramane neatins."""
+    key = _obtine_cheie(vault_dir, password)
+    index = _incarca_index(vault_dir, key)
+
+    old_path = old_path.replace("\\", "/").strip("/")
+    new_path = new_path.replace("\\", "/").strip("/")
+
+    if old_path not in index:
+        raise FileNotFoundError(f"Fisierul '{old_path}' nu exista in seif.")
+    if new_path in index:
+        raise FileExistsError(f"Exista deja un fisier '{new_path}' in seif.")
+
+    index[new_path] = index.pop(old_path)  # acelasi fisier criptat, nume nou
+    _salveaza_index(vault_dir, key, index)
+
+
+def change_password(vault_dir, old_password, new_password):
+    """Schimba parola seifului: decripteaza totul cu cheia veche
+    si cripteaza din nou cu o cheie noua (si un salt nou)."""
+    _verifica_parola_noua(new_password)
+
+    cheie_veche = _obtine_cheie(vault_dir, old_password)
+    index = _incarca_index(vault_dir, cheie_veche)  # verifica parola veche
+
+    # 1. Decriptam toate fisierele in memorie, cu cheia veche.
+    continuturi = {}
+    for nume_blob in index.values():
+        with open(os.path.join(vault_dir, FOLDER_DATE, nume_blob), "rb") as f:
+            continuturi[nume_blob] = decrypt_bytes(cheie_veche, f.read())
+
+    # 2. Facem un salt nou si o cheie noua.
+    salt_nou = genereaza_salt()
+    cheie_noua = derive_key(new_password, salt_nou)
+
+    # 3. Criptam din nou fiecare fisier, cu cheia noua.
+    for nume_blob, continut in continuturi.items():
+        with open(os.path.join(vault_dir, FOLDER_DATE, nume_blob), "wb") as f:
+            f.write(encrypt_bytes(cheie_noua, continut))
+
+    # 4. Salvam salt-ul nou si inventarul criptat cu cheia noua.
+    with open(os.path.join(vault_dir, FISIER_CONFIG), "w", encoding="utf-8") as f:
+        json.dump({"versiune": 1, "salt": salt_nou.hex()}, f)
+    _salveaza_index(vault_dir, cheie_noua, index)
+
+
+def vault_info(vault_dir, password):
+    """Returneaza un dictionar cu informatii despre seif:
+    numarul de fisiere si cati bytes ocupa fisierele criptate."""
+    key = _obtine_cheie(vault_dir, password)
+    index = _incarca_index(vault_dir, key)
+
+    total_bytes = 0
+    for nume_blob in index.values():
+        total_bytes += os.path.getsize(os.path.join(vault_dir, FOLDER_DATE, nume_blob))
+
+    return {"numar_fisiere": len(index), "bytes_criptati": total_bytes}
 
 
 # ---------- Demonstratie (Etapa 1 + Etapa 2) ----------
@@ -212,3 +299,34 @@ if __name__ == "__main__":
         with open(os.path.join(DECRIPTATE, cale), "rb") as f:
             decriptat = f.read()
         print("   ", cale, "-> identice?", original == decriptat)
+
+    # ===== ETAPA 2 (extra): gestionarea seifului =====
+    print()
+    print("===== ETAPA 2: gestionarea seifului =====")
+    print("12. Informatii despre seif (vault_info):")
+    info = vault_info(SEIF, PAROLA)
+    print("    Fisiere:", info["numar_fisiere"], "| Bytes criptati:", info["bytes_criptati"])
+
+    print("13. Redenumesc salut.txt in arhiva/salut_vechi.txt (rename_file):")
+    rename_file(SEIF, PAROLA, "salut.txt", "arhiva/salut_vechi.txt")
+    print("    Lista acum:", list_files(SEIF, PAROLA))
+
+    print("14. Sterg docs/notite.txt din seif (remove_file):")
+    remove_file(SEIF, PAROLA, "docs/notite.txt")
+    print("    Lista acum:", list_files(SEIF, PAROLA))
+    print("    Fisiere in data/:", len(os.listdir(os.path.join(SEIF, FOLDER_DATE))))
+
+    print("15. Schimb parola din 'parola123' in 'parolaNoua456' (change_password):")
+    change_password(SEIF, PAROLA, "parolaNoua456")
+    try:
+        list_files(SEIF, PAROLA)
+    except WrongPassword:
+        print("    Parola veche nu mai merge.")
+    continut = read_file(SEIF, "parolaNoua456", "arhiva/salut_vechi.txt")
+    print("    Cu parola noua citesc:", continut.decode("utf-8"))
+
+    print("16. Incerc o parola noua prea scurta:")
+    try:
+        change_password(SEIF, "parolaNoua456", "abc")
+    except ValueError as eroare:
+        print("    Eroare prinsa:", eroare)
