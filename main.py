@@ -1,60 +1,143 @@
 """
 main.py - interfața în linia de comandă a seifului.
 
-Utilizare (ca în README):
+Utilizare:
     python main.py encrypt <folder> <seif>
     python main.py ls <seif> [subfolder]
     python main.py add <seif> <fisier> [destinatie_in_seif]
     python main.py decrypt <seif> <folder_iesire>
-
-Deocamdată fiecare comandă doar AFIȘEAZĂ ce a primit.
-Apelurile reale către vault vor fi adăugate mai târziu.
 """
 
 import argparse
 import getpass
 import os
+import sys
 
 import fake_vault as vault  # când e gata vault.py real: import vault
 
+import navigation
+
 
 # ---------------------------------------------------------------------------
-# Funcțiile comenzilor: fiecare primește "args" (ce a scris utilizatorul)
+# Funcții ajutătoare
+# ---------------------------------------------------------------------------
+
+def eroare(mesaj):
+    """Afișează o eroare și oprește programul."""
+    print(f"Eroare: {mesaj}", file=sys.stderr)
+    sys.exit(1)
+
+
+def seif_exista(seif):
+    """Un seif are mereu un fișier vault.json."""
+    return os.path.isfile(os.path.join(seif, "vault.json"))
+
+
+def cere_parola_noua():
+    """Pentru seif nou: parola se scrie de două ori, să nu o greșim."""
+    parola = getpass.getpass("Parola: ")
+    if parola == "":
+        eroare("parola nu poate fi goală.")
+    if parola != getpass.getpass("Repetă parola: "):
+        eroare("parolele nu coincid.")
+    return parola
+
+
+def verifica_seif(seif):
+    if not seif_exista(seif):
+        eroare(f"'{seif}' nu este un seif (lipsește vault.json).")
+
+
+# ---------------------------------------------------------------------------
+# Comenzile
 # ---------------------------------------------------------------------------
 
 def cmd_encrypt(args):
-    password = getpass.getpass("Parola: ")
-    print("[encrypt]")
-    print(f"  folder de criptat : {args.folder}")
-    print(f"  seif              : {args.seif}")
-    print(f"  parola primită    : {len(password)} caractere")
+    if not os.path.isdir(args.folder):
+        eroare(f"'{args.folder}' nu este un folder.")
+    if seif_exista(args.seif):
+        eroare(f"există deja un seif în '{args.seif}'.")
+
+    # Seiful nu are voie să fie în interiorul folderului criptat
+    folder_abs = os.path.abspath(args.folder)
+    seif_abs = os.path.abspath(args.seif)
+    if seif_abs == folder_abs or seif_abs.startswith(folder_abs + os.sep):
+        eroare("seiful trebuie să fie în afara folderului criptat.")
+
+    parola = cere_parola_noua()
+    vault.create_vault(args.seif, parola)
+
+    numar = 0
+    for radacina, _, fisiere in os.walk(args.folder):
+        for nume in sorted(fisiere):
+            cale_reala = os.path.join(radacina, nume)
+            # calea în seif: relativă la folder, cu / între foldere
+            cale_in_seif = os.path.relpath(cale_reala, args.folder).replace(os.sep, "/")
+            vault.add_file(args.seif, parola, cale_reala, cale_in_seif)
+            print(f"  + {cale_in_seif}")
+            numar += 1
+
+    print(f"Gata: {numar} fișiere criptate în '{args.seif}'.")
 
 
 def cmd_ls(args):
-    password = getpass.getpass("Parola: ")
-    print("[ls]")
-    print(f"  seif              : {args.seif}")
-    print(f"  subfolder         : {args.subfolder or '(rădăcina seifului)'}")
-    print(f"  parola primită    : {len(password)} caractere")
+    verifica_seif(args.seif)
+    parola = getpass.getpass("Parola: ")
+
+    cai = vault.list_files(args.seif, parola)
+    if not navigation.folder_exists(cai, args.subfolder):
+        eroare(f"nu există folderul '{args.subfolder}' în seif.")
+
+    continut = navigation.list_folder(cai, args.subfolder)
+    if not continut:
+        print("(gol)")
+    for element in continut:
+        print(element)
 
 
 def cmd_add(args):
-    password = getpass.getpass("Parola: ")
-    # Dacă nu s-a dat destinația, folosim numele fișierului (ex. cv.pdf)
-    destinatie = args.destinatie_in_seif or os.path.basename(args.fisier)
-    print("[add]")
-    print(f"  seif              : {args.seif}")
-    print(f"  fișier real       : {args.fisier}")
-    print(f"  destinație în seif: {destinatie}")
-    print(f"  parola primită    : {len(password)} caractere")
+    verifica_seif(args.seif)
+    if not os.path.isfile(args.fisier):
+        eroare(f"'{args.fisier}' nu este un fișier.")
+
+    nume = os.path.basename(args.fisier)
+    destinatie = args.destinatie_in_seif
+    if not destinatie:
+        destinatie = nume                    # implicit: numele fișierului
+    elif destinatie.endswith("/"):
+        destinatie = destinatie + nume       # 'docs/' -> 'docs/cv.pdf'
+    destinatie = navigation.normalize(destinatie)
+
+    parola = getpass.getpass("Parola: ")
+    vault.add_file(args.seif, parola, args.fisier, destinatie)
+    print(f"Adăugat: {destinatie}")
 
 
 def cmd_decrypt(args):
-    password = getpass.getpass("Parola: ")
-    print("[decrypt]")
-    print(f"  seif              : {args.seif}")
-    print(f"  folder de ieșire  : {args.folder_iesire}")
-    print(f"  parola primită    : {len(password)} caractere")
+    verifica_seif(args.seif)
+    # Nu scriem peste fișiere existente: folderul de ieșire trebuie să fie gol
+    if os.path.isdir(args.folder_iesire) and os.listdir(args.folder_iesire):
+        eroare(f"folderul '{args.folder_iesire}' nu este gol.")
+
+    parola = getpass.getpass("Parola: ")
+    cai = vault.list_files(args.seif, parola)
+
+    radacina = os.path.abspath(args.folder_iesire)
+    numar = 0
+    for cale in cai:
+        tinta = os.path.abspath(os.path.join(radacina, *cale.split("/")))
+        # protecție: o cale de tip '../x' nu are voie să iasă din folderul de ieșire
+        if not tinta.startswith(radacina + os.sep):
+            eroare(f"cale suspectă în seif: '{cale}'.")
+
+        continut = vault.read_file(args.seif, parola, cale)
+        os.makedirs(os.path.dirname(tinta), exist_ok=True)
+        with open(tinta, "wb") as f:
+            f.write(continut)
+        print(f"  - {cale}")
+        numar += 1
+
+    print(f"Gata: {numar} fișiere decriptate în '{args.folder_iesire}'.")
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +148,6 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Criptează un folder întreg cu o parolă."
     )
-    # Fiecare comandă (encrypt, ls, ...) este o "subcomandă"
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # encrypt <folder> <seif>
@@ -99,9 +181,13 @@ def build_parser():
 
 
 def main():
-    parser = build_parser()
-    args = parser.parse_args()
-    args.func(args)  # apelează funcția comenzii alese
+    args = build_parser().parse_args()
+    try:
+        args.func(args)
+    except vault.WrongPassword:
+        eroare("parolă greșită.")
+    except FileNotFoundError as e:
+        eroare(str(e))
 
 
 if __name__ == "__main__":
