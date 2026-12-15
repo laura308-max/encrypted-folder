@@ -9,6 +9,9 @@
 #
 # CONTRACTUL (Persoana B foloseste doar aceste functii):
 #   WrongPassword, create_vault, add_file, list_files, read_file
+#
+# Etapa 1: create_vault, add_file
+# Etapa 2: list_files, read_file
 
 import json
 import os
@@ -100,16 +103,31 @@ def add_file(vault_dir, password, real_file, path_in_vault):
 
 
 def list_files(vault_dir, password):
-    """Returneaza lista cu toate fisierele din seif. (Etapa 2)"""
-    pass
+    """Returneaza lista cu toate fisierele din seif, in ordine alfabetica.
+    Exemplu: ["docs/notite.txt", "salut.txt"]"""
+    key = _obtine_cheie(vault_dir, password)
+    index = _incarca_index(vault_dir, key)  # aici se verifica si parola
+    return sorted(index.keys())
 
 
 def read_file(vault_dir, password, path_in_vault):
-    """Returneaza continutul decriptat (bytes) al unui fisier din seif. (Etapa 2)"""
-    pass
+    """Returneaza continutul decriptat (bytes) al unui fisier din seif."""
+    key = _obtine_cheie(vault_dir, password)
+    index = _incarca_index(vault_dir, key)  # aici se verifica si parola
+
+    path_in_vault = path_in_vault.replace("\\", "/").strip("/")
+
+    if path_in_vault not in index:
+        raise FileNotFoundError(f"Fisierul '{path_in_vault}' nu exista in seif.")
+
+    nume_blob = index[path_in_vault]
+    with open(os.path.join(vault_dir, FOLDER_DATE, nume_blob), "rb") as f:
+        criptat = f.read()
+
+    return decrypt_bytes(key, criptat)
 
 
-# ---------- Demonstratie pentru Etapa 1 ----------
+# ---------- Demonstratie (Etapa 1 + Etapa 2) ----------
 # Ruleaza doar cand scrii "python vault.py" in terminal.
 if __name__ == "__main__":
     import shutil
@@ -131,6 +149,8 @@ if __name__ == "__main__":
     with open(fisier2, "w", encoding="utf-8") as f:
         f.write("Notite importante pentru proiect.")
 
+    # ===== ETAPA 1: punem fisiere in seif =====
+    print("===== ETAPA 1: criptare =====")
     print("1. Creez seiful...")
     create_vault(SEIF, PAROLA)
 
@@ -147,12 +167,48 @@ if __name__ == "__main__":
     with open(os.path.join(SEIF, FOLDER_DATE, primul), "rb") as f:
         print("   ", f.read()[:60], "...")
 
-    print("5. Verificare: decriptez indexul cu parola corecta:")
-    cheie = _obtine_cheie(SEIF, PAROLA)
-    print("   ", _incarca_index(SEIF, cheie))
-
-    print("6. Incerc sa adaug un fisier cu parola gresita:")
+    print("5. Incerc sa adaug un fisier cu parola gresita:")
     try:
         add_file(SEIF, "parola_gresita", fisier1, "altul.txt")
     except WrongPassword as eroare:
         print("    Eroare prinsa:", eroare)
+
+    # ===== ETAPA 2: citim din seif =====
+    print()
+    print("===== ETAPA 2: citire si decriptare =====")
+    print("6. Lista fisierelor din seif (list_files):")
+    for cale in list_files(SEIF, PAROLA):
+        print("   ", cale)
+
+    print("7. Citesc un singur fisier din seif (read_file):")
+    continut = read_file(SEIF, PAROLA, "docs/notite.txt")
+    print("    docs/notite.txt contine:", continut.decode("utf-8"))
+
+    print("8. Incerc sa citesc un fisier care nu exista:")
+    try:
+        read_file(SEIF, PAROLA, "nu_exista.txt")
+    except FileNotFoundError as eroare:
+        print("    Eroare prinsa:", eroare)
+
+    print("9. Incerc sa listez cu parola gresita:")
+    try:
+        list_files(SEIF, "parola_gresita")
+    except WrongPassword as eroare:
+        print("    Eroare prinsa:", eroare)
+
+    print("10. Decriptez tot seiful in demo_etapa1/decriptate/:")
+    DECRIPTATE = os.path.join(DEMO, "decriptate")
+    for cale in list_files(SEIF, PAROLA):
+        destinatie = os.path.join(DECRIPTATE, cale)
+        os.makedirs(os.path.dirname(destinatie), exist_ok=True)
+        with open(destinatie, "wb") as f:
+            f.write(read_file(SEIF, PAROLA, cale))
+        print("    scris:", destinatie)
+
+    print("11. Verific ca fisierele decriptate sunt identice cu originalele:")
+    for cale in list_files(SEIF, PAROLA):
+        with open(os.path.join(DEMO, "originale", cale), "rb") as f:
+            original = f.read()
+        with open(os.path.join(DECRIPTATE, cale), "rb") as f:
+            decriptat = f.read()
+        print("   ", cale, "-> identice?", original == decriptat)
