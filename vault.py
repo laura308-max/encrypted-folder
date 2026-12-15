@@ -213,6 +213,50 @@ def vault_info(vault_dir, password):
 
     return {"numar_fisiere": len(index), "bytes_criptati": total_bytes}
 
+# ---------- Lucrul cu foldere intregi ----------
+
+def add_folder(vault_dir, password, folder, prefix=""):
+    """Adauga in seif toate fisierele dintr-un folder, pastrand subfolderele.
+    prefix = unde sa apara in seif (ex: "poze/"); "" inseamna radacina seifului.
+    Returneaza lista cailor adaugate."""
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(f"Folderul '{folder}' nu exista.")
+
+    prefix = prefix.replace("\\", "/").strip("/")
+    if prefix != "":
+        prefix = prefix + "/"
+
+    adaugate = []
+    for radacina, _, fisiere in os.walk(folder):
+        for nume in sorted(fisiere):
+            cale_reala = os.path.join(radacina, nume)
+            # calea fata de folderul de pornire, ex: "docs/notite.txt"
+            relativa = os.path.relpath(cale_reala, folder).replace(os.sep, "/")
+            add_file(vault_dir, password, cale_reala, prefix + relativa)
+            adaugate.append(prefix + relativa)
+    return adaugate
+
+def encrypt_folder(folder, vault_dir, password):
+    """Cripteaza un folder intreg intr-un seif NOU.
+    Returneaza lista cailor criptate."""
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(f"Folderul '{folder}' nu exista.")
+    create_vault(vault_dir, password)
+    return add_folder(vault_dir, password, folder)
+
+def decrypt_vault(vault_dir, password, output_dir):
+    """Decripteaza TOT seiful in output_dir, refacand folderele si numele originale.
+    Returneaza lista cailor decriptate."""
+    if os.path.exists(output_dir) and os.listdir(output_dir):
+        raise FileExistsError(f"Folderul '{output_dir}' exista deja si nu este gol.")
+
+    cai = list_files(vault_dir, password)  # verifica si parola
+    for cale in cai:
+        destinatie = os.path.join(output_dir, *cale.split("/"))
+        os.makedirs(os.path.dirname(destinatie), exist_ok=True)
+        with open(destinatie, "wb") as f:
+            f.write(read_file(vault_dir, password, cale))
+    return cai
 
 # ---------- Demonstratie (Etapa 1 + Etapa 2) ----------
 # Ruleaza doar cand scrii "python vault.py" in terminal.
@@ -330,3 +374,23 @@ if __name__ == "__main__":
         change_password(SEIF, "parolaNoua456", "abc")
     except ValueError as eroare:
         print("    Eroare prinsa:", eroare)
+
+
+    # ===== ETAPA 2 : foldere intregi =====
+    print()
+    print("===== ETAPA 2: foldere intregi =====")
+    print("17. Criptez tot folderul 'originale' intr-un seif nou (encrypt_folder):")
+    SEIF2 = os.path.join(DEMO, "seif2")
+    for cale in encrypt_folder(os.path.join(DEMO, "originale"), SEIF2, PAROLA):
+        print("    +", cale)
+
+    print("18. Adaug un folder nou intr-un seif deja criptat (add_folder):")
+    os.makedirs(os.path.join(DEMO, "noi"))
+    with open(os.path.join(DEMO, "noi", "lista.txt"), "w", encoding="utf-8") as f:
+        f.write("Lista de cumparaturi.")
+    for cale in add_folder(SEIF2, PAROLA, os.path.join(DEMO, "noi"), "extra"):
+        print("    +", cale)
+
+    print("19. Decriptez tot seiful in demo_etapa1/decriptate2/ (decrypt_vault):")
+    for cale in decrypt_vault(SEIF2, PAROLA, os.path.join(DEMO, "decriptate2")):
+        print("    -", cale)
